@@ -1,0 +1,119 @@
+import {
+  WebSocketGateway,
+  SubscribeMessage,
+  MessageBody,
+  ConnectedSocket,
+  OnGatewayConnection,
+  OnGatewayDisconnect,
+} from '@nestjs/websockets';
+import { Socket } from 'socket.io';
+import { MessagingService } from '../services/messaging.service';
+
+@WebSocketGateway({
+  cors: {
+    origin: process.env.CORS_ORIGIN || '*',
+    credentials: true,
+  },
+  namespace: '/messaging',
+})
+export class MessagingGateway implements OnGatewayConnection, OnGatewayDisconnect {
+  private userSockets = new Map<string, Set<string>>();
+
+  constructor(private readonly messagingService: MessagingService) {}
+
+  handleConnection(client: Socket) {
+    const userId = client.handshake.auth.userId;
+    if (!userId) {
+      client.disconnect();
+      return;
+    }
+
+    if (!this.userSockets.has(userId)) {
+      this.userSockets.set(userId, new Set());
+    }
+    this.userSockets.get(userId)?.add(client.id);
+    console.log(`User ${userId} connected: ${client.id}`);
+  }
+
+  handleDisconnect(client: Socket) {
+    const userId = client.handshake.auth.userId;
+    if (userId) {
+      this.userSockets.get(userId)?.delete(client.id);
+      if (this.userSockets.get(userId)?.size === 0) {
+        this.userSockets.delete(userId);
+      }
+    }
+  }
+
+  @SubscribeMessage('joinChat')
+  handleJoinChat(
+    @MessageBody() data: { chatId: string },
+    @ConnectedSocket() client: Socket
+  ) {
+    const chatRoom = `chat:${data.chatId}`;
+    client.join(chatRoom);
+    client.to(chatRoom).emit('userJoined', { userId: client.handshake.auth.userId });
+  }
+
+  @SubscribeMessage('leaveChat')
+  handleLeaveChat(
+    @MessageBody() data: { chatId: string },
+    @ConnectedSocket() client: Socket
+  ) {
+    const chatRoom = `chat:${data.chatId}`;
+    client.leave(chatRoom);
+    client.to(chatRoom).emit('userLeft', { userId: client.handshake.auth.userId });
+  }
+
+  @SubscribeMessage('sendMessage')
+  handleSendMessage(
+    @MessageBody() data: any,
+    @ConnectedSocket() client: Socket
+  ) {
+    const chatRoom = `chat:${data.chatId}`;
+    client.to(chatRoom).emit('messageReceived', {
+      ...data,
+      userId: client.handshake.auth.userId,
+      timestamp: new Date(),
+    });
+  }
+
+  @SubscribeMessage('typing')
+  handleTyping(
+    @MessageBody() data: { chatId: string },
+    @ConnectedSocket() client: Socket
+  ) {
+    const chatRoom = `chat:${data.chatId}`;
+    client.to(chatRoom).emit('userTyping', { userId: client.handshake.auth.userId });
+  }
+
+  @SubscribeMessage('stopTyping')
+  handleStopTyping(
+    @MessageBody() data: { chatId: string },
+    @ConnectedSocket() client: Socket
+  ) {
+    const chatRoom = `chat:${data.chatId}`;
+    client.to(chatRoom).emit('userStoppedTyping', { userId: client.handshake.auth.userId });
+  }
+
+  @SubscribeMessage('deliveredMessage')
+  handleDeliveredMessage(
+    @MessageBody() data: { messageId: string; chatId: string },
+    @ConnectedSocket() client: Socket
+  ) {
+    const chatRoom = `chat:${data.chatId}`;
+    client.to(chatRoom).emit('messageDelivered', { messageId: data.messageId });
+  }
+
+  @SubscribeMessage('readMessages')
+  handleReadMessages(
+    @MessageBody() data: { messageIds: string[]; chatId: string },
+    @ConnectedSocket() client: Socket
+  ) {
+    const chatRoom = `chat:${data.chatId}`;
+    client.to(chatRoom).emit('messagesRead', {
+      messageIds: data.messageIds,
+      userId: client.handshake.auth.userId,
+    });
+  }
+}
